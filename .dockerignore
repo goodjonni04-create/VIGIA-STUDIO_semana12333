@@ -1,0 +1,9 @@
+node_modules
+dist
+release
+.git
+.gitignore
+java/bin
+python
+*.md
+*.diff

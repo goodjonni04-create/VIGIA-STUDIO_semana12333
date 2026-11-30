@@ -1,0 +1,874 @@
+diff -ru src_backup/App.jsx proj/src/App.jsx
+--- src_backup/App.jsx	2026-09-29 21:38:45.808568713 +0000
++++ proj/src/App.jsx	2026-09-29 21:48:47.454508593 +0000
+@@ -1,4 +1,4 @@
+-import { useEffect, useState } from 'react'
++import { Fragment, useEffect, useState } from 'react'
+ import BlobField from './components/BlobField.jsx'
+ import WaveBackground from './components/WaveBackground.jsx'
+ import LoginSplash from './components/LoginSplash.jsx'
+@@ -69,6 +69,8 @@
+   const [theme, setTheme] = useState(() => localStorage.getItem('ds_theme') || 'dark')
+   const [mobileNavOpen, setMobileNavOpen] = useState(false)
+   const [splash, setSplash] = useState(false)
++  // La animación de login ya cubrió toda la pantalla: recién ahí se monta el panel.
++  const [cubierto, setCubierto] = useState(false)
+   const [confirmLogout, setConfirmLogout] = useState(false)
+   const [entrada, setEntrada] = useState(null) // null = portada | 'login' | 'signup'
+ 
+@@ -93,6 +95,7 @@
+   const handleAuth = (u) => {
+     setUser(u)
+     setView(DEFAULT_VIEW[u.rol])
++    setCubierto(false) // el panel NO se monta hasta que la gota cubra la pantalla
+     setSplash(true) // dispara la animación de "gota" que lleva al panel
+   }
+ 
+@@ -120,32 +123,50 @@
+   const PANELS = role === 'empleado' ? EMPLOYEE_PANELS : CLIENT_PANELS
+   const Panel = PANELS[view] || PANELS[DEFAULT_VIEW[role]]
+ 
++  // Mientras la animación de login no haya cubierto la pantalla, se muestra
++  // SOLO el fondo + la animación. Así no se ve el panel "de golpe" antes de
++  // la animación (y la cámara/IA del panel tampoco arrancan detrás).
++  const bloqueado = splash && !cubierto
++
+   return (
+     <>
+-      <WaveBackground />
+-      <div id="app">
+-        <Sidebar view={view} setView={changeView} user={user} onLogout={handleLogout} />
+-
+-        <MobileNav
+-          open={mobileNavOpen}
+-          onClose={() => setMobileNavOpen(false)}
+-          view={view}
+-          setView={changeView}
+-          role={role}
+-          onLogout={handleLogout}
++      {bloqueado ? (
++        <BlobField key="fondo-splash" />
++      ) : (
++        <Fragment key="dashboard">
++          <WaveBackground />
++          <div id="app">
++            <Sidebar view={view} setView={changeView} user={user} onLogout={handleLogout} />
++
++            <MobileNav
++              open={mobileNavOpen}
++              onClose={() => setMobileNavOpen(false)}
++              view={view}
++              setView={changeView}
++              role={role}
++              onLogout={handleLogout}
++            />
++
++            <main className="flex-grow-1">
++              <TopbarMobile onOpenMenu={() => setMobileNavOpen(true)} />
++
++              {/* key = id de cuenta: al cambiar de sesión, cada panel arranca con sus propios datos */}
++              <Panel key={user.id + view} user={user} onUserChange={setUser} theme={theme} onToggleTheme={toggleTheme} />
++            </main>
++          </div>
++
++          <BottomNav view={view} setView={changeView} onOpenMore={() => setMobileNavOpen(true)} role={role} />
++        </Fragment>
++      )}
++
++      {/* La animación queda siempre en la misma posición del árbol: no se reinicia al montar el panel */}
++      {splash && (
++        <LoginSplash
++          key="splash"
++          onCover={() => setCubierto(true)}
++          onDone={() => setSplash(false)}
+         />
+-
+-        <main className="flex-grow-1">
+-          <TopbarMobile onOpenMenu={() => setMobileNavOpen(true)} />
+-
+-          {/* key = id de cuenta: al cambiar de sesión, cada panel arranca con sus propios datos */}
+-          <Panel key={user.id + view} user={user} onUserChange={setUser} theme={theme} onToggleTheme={toggleTheme} />
+-        </main>
+-      </div>
+-
+-      <BottomNav view={view} setView={changeView} onOpenMore={() => setMobileNavOpen(true)} role={role} />
+-
+-      {splash && <LoginSplash onDone={() => setSplash(false)} />}
++      )}
+       {confirmLogout && (
+         <ConfirmModal
+           onConfirm={doLogout}
+diff -ru src_backup/components/Landing.jsx proj/src/components/Landing.jsx
+--- src_backup/components/Landing.jsx	2026-09-29 21:38:45.808416127 +0000
++++ proj/src/components/Landing.jsx	2026-09-29 21:51:25.057694075 +0000
+@@ -1,39 +1,215 @@
+-import { useState } from 'react'
++import { useEffect, useRef, useState } from 'react'
+ import Brand from './Brand.jsx'
+ import DriverAnimation from './DriverAnimation.jsx'
+ import { getUsers } from '../lib/auth.js'
+-import { IcScanner, IcFace, IcTruck, IcShieldCheck, IcArrowRight } from './Icons.jsx'
++import {
++  IcScanner, IcFace, IcTruck, IcShieldCheck, IcArrowRight, IcDoc, IcChecklist,
++  IcWrench, IcWarning, IcBell, IcReceipt, IcShield, IcUser, IcCar,
++} from './Icons.jsx'
+ 
+-const FEATURES = [
+-  { Icon: IcScanner, titulo: 'Copiloto de vía', texto: 'Reconoce peatones, vehículos, semáforos y señales en tiempo real mientras manejas.' },
+-  { Icon: IcFace, titulo: 'Monitor de atención', texto: 'Detecta somnolencia y distracción, y te avisa por pantalla, sonido y voz antes de que sea tarde.' },
+-  { Icon: IcTruck, titulo: 'Escáner de vehículos', texto: 'Identifica el tipo, marca y color de un vehículo apuntando la cámara.' },
+-  { Icon: IcShieldCheck, titulo: 'Identidad verificada', texto: 'Verificación de DNI con reconocimiento facial en vivo, para cuentas más seguras.' },
++// ---------------------------------------------------------------
++// Contenido de la portada. Todo lo que se afirma aquí existe en el
++// proyecto (ver README y los paneles); no se anuncian funciones
++// que la app no tenga.
++// ---------------------------------------------------------------
++
++// Funciones principales, cada una con su detalle y una vista de ejemplo.
++const FUNCIONES = [
++  {
++    id: 'copiloto',
++    Icon: IcScanner,
++    titulo: 'Copiloto de vía',
++    resumen: 'Mientras manejas, la cámara reconoce lo que hay adelante y te avisa sin que tengas que quitar la vista del camino.',
++    puntos: [
++      'Reconoce peatones, vehículos, semáforos y señales como PARE en tiempo real.',
++      'Filtros propios (umbral por clase y confirmación en 2 cuadros) para reducir falsas alarmas.',
++      'Te avisa por pantalla, sonido y voz, según lo que hayas activado en tus preferencias de alerta.',
++    ],
++    visual: [
++      { tono: 'bad', t: 'Peatón adelante', s: 'aviso de voz' },
++      { tono: 'warn', t: 'Semáforo detectado', s: 'confirmado' },
++      { tono: 'ok', t: 'Señal de PARE', s: 'confirmado' },
++      { tono: 'ok', t: 'Vehículo en tu carril', s: 'seguimiento' },
++    ],
++  },
++  {
++    id: 'atencion',
++    Icon: IcFace,
++    titulo: 'Monitor de atención',
++    resumen: 'VIGÍA también te cuida a ti: vigila tu rostro para detectar cuando te estás durmiendo o te distraes.',
++    puntos: [
++      'Analiza 68 puntos de tu cara para medir qué tan abiertos están tus ojos y hacia dónde miras.',
++      'Detecta somnolencia y distracción, y te avisa antes de que sea tarde.',
++      'Cuando salta un aviso, guarda automáticamente un clip tipo dashcam con el momento (unos segundos antes y después).',
++    ],
++    visual: [
++      { tono: 'ok', t: 'Conductor atento', s: 'ojos abiertos' },
++      { tono: 'warn', t: 'Distracción', s: 'mirada fuera de la vía' },
++      { tono: 'bad', t: 'Somnolencia', s: 'clip guardado' },
++    ],
++  },
++  {
++    id: 'vehiculos',
++    Icon: IcTruck,
++    titulo: 'Escáner de vehículos',
++    resumen: 'Apunta la cámara a un vehículo, o sube una foto, y VIGÍA lo identifica por ti.',
++    puntos: [
++      'Primero localiza el vehículo en la imagen y luego lo clasifica.',
++      'Estima el color a partir del recorte del propio vehículo.',
++      'Guarda tus vehículos en tu cuenta para tenerlos siempre a la mano.',
++    ],
++    visual: [
++      { tono: 'ok', t: 'Vehículo localizado', s: 'paso 1' },
++      { tono: 'ok', t: 'Tipo y marca', s: 'paso 2' },
++      { tono: 'ok', t: 'Color estimado', s: 'paso 3' },
++    ],
++  },
++  {
++    id: 'identidad',
++    Icon: IcShieldCheck,
++    titulo: 'Identidad verificada',
++    resumen: 'Verifica que quien usa la cuenta es quien dice ser, todo sin salir de tu dispositivo.',
++    puntos: [
++      'Lee el documento con OCR para confirmar que es un DNI.',
++      'Compara el rostro del documento con el de la cámara en vivo.',
++      'Verificación en dos pasos opcional: un código llega a tu correo cada vez que inicias sesión.',
++    ],
++    visual: [
++      { tono: 'ok', t: 'Documento reconocido', s: 'OCR' },
++      { tono: 'ok', t: 'Rostro coincide', s: 'cámara en vivo' },
++      { tono: 'warn', t: 'Código por correo', s: 'opcional' },
++    ],
++  },
++]
++
++// Herramientas adicionales que ya trae la app.
++const HERRAMIENTAS = [
++  { Icon: IcWrench, t: 'Agenda de servicios', d: 'Programa mantenimientos y revisa cuáles están por vencer, agrupados por urgencia.' },
++  { Icon: IcDoc, t: 'Documentos y vencimientos', d: 'Ten a la mano tus papeles y no te pierdas ninguna fecha límite.' },
++  { Icon: IcChecklist, t: 'Checklist de viaje', d: 'Una lista antes de salir para no olvidar lo importante.' },
++  { Icon: IcReceipt, t: 'Garantías y comprobantes', d: 'Guarda comprobantes y garantías de tu vehículo en un solo lugar.' },
++  { Icon: IcWarning, t: 'Emergencias', d: 'Botón de auxilio con números de emergencia y tus propios contactos.' },
++  { Icon: IcBell, t: 'Preferencias de alerta', d: 'Elige cómo quieres que te avise VIGÍA: pantalla, sonido o voz.' },
++]
++
++// Argumentos de "por qué VIGÍA".
++const POR_QUE = [
++  { Icon: IcShield, t: 'Tu video no sale de tu dispositivo', d: 'La IA corre en tu propio equipo. No hay servidores que reciban tus imágenes ni tus grabaciones.' },
++  { Icon: IcUser, t: 'Tus datos se quedan contigo', d: 'Cuentas, vehículos y clips se guardan en el dispositivo donde instalas VIGÍA, no en una base de datos ajena.' },
++  { Icon: IcReceipt, t: 'Gratis y sin suscripciones', d: 'Usa modelos de IA abiertos y no depende de servicios de pago para funcionar.' },
++  { Icon: IcBell, t: 'Te avisa de tres maneras', d: 'Alerta en pantalla, sonido y voz: no tienes que mirar el celular para enterarte.' },
++  { Icon: IcCar, t: 'Un solo lugar para todo', d: 'Vigilancia de la vía, monitor de atención, dashcam y mantenimiento de tu vehículo, en una misma app.' },
++  { Icon: IcScanner, t: 'Sin hardware especial', d: 'Alcanza con la cámara de tu celular o de tu computadora. No necesitas comprar ningún aparato aparte.' },
++]
++
++const PASOS = [
++  { t: 'Crea tu cuenta gratis', d: 'Regístrate con tu correo. Tu cuenta se crea en tu dispositivo, no en un servidor.' },
++  { t: 'Activa la cámara', d: 'VIGÍA te pide permiso para usar la cámara y carga los modelos de IA (la primera vez necesita internet).' },
++  { t: 'Maneja tranquilo', d: 'Recibes avisos de la vía y de tu atención, y los momentos importantes quedan guardados como clips.' },
++]
++
++const PLATAFORMAS = [
++  { t: 'Navegador', d: 'Ábrelo como página web en Chrome, Edge u otro navegador, sin instalar nada.' },
++  { t: 'Escritorio', d: 'App de escritorio con ventana propia para Windows, macOS y Linux.' },
++  { t: 'Android', d: 'Versión para celular Android, ideal para llevarla en el auto.' },
++]
++
++const FAQ = [
++  { q: '¿Mis videos se suben a algún servidor?', a: 'No. El análisis de la cámara y las grabaciones ocurren en tu dispositivo. VIGÍA no tiene un servidor que reciba tu video.' },
++  { q: '¿Necesita internet?', a: 'La primera vez sí: descarga los modelos de IA y el lector de texto del DNI. Después de eso el análisis de la cámara lo hace tu propio equipo.' },
++  { q: '¿Cuánto cuesta?', a: 'Nada. VIGÍA está construido con herramientas gratuitas y no requiere suscripción.' },
++  { q: '¿Dónde se guardan mis datos?', a: 'En el almacenamiento local del dispositivo donde usas VIGÍA. La versión web y la de escritorio guardan sus datos por separado.' },
++  { q: '¿Reemplaza mi atención al volante?', a: 'No. VIGÍA es una ayuda: puede fallar, y nada sustituye tu atención y tu responsabilidad al conducir.' },
++]
++
++// Redes sociales: cambia los enlaces (href) cuando tengas las cuentas reales.
++const REDES = [
++  {
++    nombre: 'Instagram', href: '#',
++    icono: (<><rect x="4" y="4" width="16" height="16" rx="4.5" /><circle cx="12" cy="12" r="3.6" /><circle cx="16.8" cy="7.2" r=".6" fill="currentColor" /></>),
++  },
++  {
++    nombre: 'Facebook', href: '#',
++    icono: (<path d="M14.2 8.2h1.9V5.1h-2.4c-2.4 0-3.7 1.5-3.7 3.7v1.8H8v3.1h2v5.3h3.2v-5.3h2.4l.4-3.1h-2.8V9.1c0-.6.3-.9 1-.9z" fill="currentColor" stroke="none" />),
++  },
++  {
++    nombre: 'TikTok', href: '#',
++    icono: (<><path d="M13.5 4v10.4a3.3 3.3 0 1 1-3.3-3.3" /><path d="M13.5 4c.4 2.5 1.9 4 4.5 4.2" /></>),
++  },
++  {
++    nombre: 'X (Twitter)', href: '#',
++    icono: (<path d="M5 5l14 14M19 5L5 19" />),
++  },
++  {
++    nombre: 'LinkedIn', href: '#',
++    icono: (<><rect x="5" y="10" width="3" height="9" fill="currentColor" stroke="none" /><circle cx="6.5" cy="6.6" r="1.8" fill="currentColor" stroke="none" /><path d="M11 10h3v1.3c.5-.9 1.6-1.5 3-1.5 2.6 0 3 1.7 3 3.8V19h-3v-4.6c0-1.1-.1-2-1.4-2s-1.6.9-1.6 2V19h-3z" fill="currentColor" stroke="none" /></>),
++  },
++]
++
++// Comparación honesta y genérica (no se nombra a ninguna app en particular).
++const COMPARA = [
++  { f: 'Tu video', us: 'Se queda en tu dispositivo', nube: 'Suele procesarse en servidores externos', nada: '—' },
++  { f: 'Costo', us: 'Gratis', nube: 'Suele requerir suscripción', nada: 'Sin costo, sin ayuda' },
++  { f: 'Vigila la vía', us: 'Sí, con IA en vivo', nube: 'Depende de la app', nada: 'Solo tus ojos' },
++  { f: 'Vigila tu atención', us: 'Sí: somnolencia y distracción', nube: 'Depende de la app', nada: 'No' },
++  { f: 'Avisos por voz y sonido', us: 'Sí', nube: 'Depende de la app', nada: 'No' },
++  { f: 'Registro del momento', us: 'Clips automáticos al saltar un aviso', nube: 'Depende de la app', nada: 'No hay evidencia' },
+ ]
+ 
++function irA(e, id) {
++  e.preventDefault()
++  document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
++}
++
+ export default function Landing({ onEnter }) {
+   const [cuentas] = useState(() => {
+     try { return getUsers().length } catch { return 0 }
+   })
++  const rootRef = useRef(null)
++
++  // Animación de entrada al hacer scroll. Si el navegador no soporta
++  // IntersectionObserver, todo se muestra normal (sin animación).
++  useEffect(() => {
++    const root = rootRef.current
++    if (!root || !('IntersectionObserver' in window)) return
++    root.classList.add('reveal-on')
++    const io = new IntersectionObserver((entries) => {
++      entries.forEach((en) => {
++        if (en.isIntersecting) { en.target.classList.add('in'); io.unobserve(en.target) }
++      })
++    }, { threshold: 0.12 })
++    root.querySelectorAll('.reveal').forEach((el) => io.observe(el))
++    return () => io.disconnect()
++  }, [])
+ 
+   return (
+-    <div className="landing">
++    <div className="landing" ref={rootRef}>
++      {/* ---------- Cabecera ---------- */}
+       <header className="landing-header">
+-        <Brand size={32} />
+-        <div className="d-flex align-items-center gap-2">
+-          <button className="btn btn-outline-soft btn-sm" onClick={() => onEnter('login')}>Iniciar sesión</button>
+-          <button className="btn btn-red btn-sm" onClick={() => onEnter('signup')}>Crear cuenta</button>
++        <div className="landing-wrap">
++          <Brand size={32} />
++          <nav className="landing-nav" aria-label="Secciones">
++            <a href="#funciones" onClick={(e) => irA(e, 'funciones')}>Funciones</a>
++            <a href="#por-que" onClick={(e) => irA(e, 'por-que')}>Por qué VIGÍA</a>
++            <a href="#como-funciona" onClick={(e) => irA(e, 'como-funciona')}>Cómo funciona</a>
++            <a href="#preguntas" onClick={(e) => irA(e, 'preguntas')}>Preguntas</a>
++          </nav>
++          <div className="d-flex align-items-center gap-2">
++            <button className="btn btn-outline-soft btn-sm" onClick={() => onEnter('login')}>Iniciar sesión</button>
++            <button className="btn btn-red btn-sm" onClick={() => onEnter('signup')}>Crear cuenta</button>
++          </div>
+         </div>
+       </header>
+ 
+-      <section className="landing-hero">
+-        <div className="landing-hero-text">
++      <div className="landing-wrap">
++        {/* ---------- Hero: la animación es la protagonista ---------- */}
++        <section className="landing-hero">
+           <span className="pill-tag ok">Copiloto de conducción con IA</span>
+-          <h1>Maneja más seguro,<br />sin dejar de ver el camino.</h1>
+-          <p>
++          <h1>Maneja más seguro,<br /><em>sin dejar de ver el camino.</em></h1>
++          <p className="landing-hero-lead">
+             VIGÍA vigila la vía y te cuida a ti: reconoce el entorno, detecta
+-            somnolencia o distracción, y guarda cada viaje — todo desde tu
+-            celular o tu auto, sin que tengas que hacer nada más que manejar.
++            somnolencia o distracción y guarda los momentos importantes. Todo
++            corre en tu propio dispositivo, sin mandar tu video a ningún servidor.
+           </p>
+           <div className="landing-cta">
+             <button className="btn btn-red btn-shine" onClick={() => onEnter('signup')}>
+@@ -41,42 +217,239 @@
+             </button>
+             <button className="btn btn-outline-soft" onClick={() => onEnter('login')}>Ya tengo cuenta</button>
+           </div>
++          <div className="landing-trust">
++            <span>100% gratis</span>
++            <span>Tu video no se sube a ningún servidor</span>
++            <span>Sin hardware extra</span>
++          </div>
+           {cuentas > 0 && (
+-            <div className="feature-note mt-2">
++            <div className="feature-note mt-3">
+               {cuentas} {cuentas === 1 ? 'cuenta creada' : 'cuentas creadas'} en este dispositivo.
+             </div>
+           )}
+-        </div>
+-        <div className="landing-hero-anim">
+-          <DriverAnimation />
+-        </div>
+-      </section>
+ 
+-      <section className="landing-features">
+-        <h2>Todo lo que hace VIGÍA por ti</h2>
+-        <div className="landing-features-grid">
+-          {FEATURES.map(({ Icon, titulo, texto }) => (
+-            <div className="card-glass landing-feature-card" key={titulo}>
+-              <div className="icon-circle lg"><Icon /></div>
+-              <strong>{titulo}</strong>
+-              <p>{texto}</p>
++          <div className="landing-stage">
++            <DriverAnimation />
++            <div className="landing-stage-caption">Así te acompaña VIGÍA en cada viaje: vigila la vía, te cuida y guarda el momento.</div>
++          </div>
++        </section>
++
++        {/* ---------- Cifras ---------- */}
++        <section className="landing-stats reveal" aria-label="VIGÍA en cifras">
++          <div className="landing-stats-grid">
++            <div className="card-glass stat-card"><strong>100%</strong><span>del análisis de cámara ocurre en tu dispositivo</span></div>
++            <div className="card-glass stat-card"><strong>0</strong><span>servidores que reciban tu video</span></div>
++            <div className="card-glass stat-card"><strong>3</strong><span>tipos de aviso: pantalla, sonido y voz</span></div>
++            <div className="card-glass stat-card"><strong>3</strong><span>versiones: navegador, escritorio y Android</span></div>
++          </div>
++        </section>
++
++        {/* ---------- Funciones en detalle ---------- */}
++        <section id="funciones" className="landing-block">
++          <div className="section-head reveal">
++            <span className="section-eyebrow">Funciones</span>
++            <h2>Todo lo que hace VIGÍA por ti</h2>
++            <p>Cuatro herramientas de IA trabajando juntas mientras tú te concentras en manejar.</p>
++          </div>
++
++          {FUNCIONES.map(({ id, Icon, titulo, resumen, puntos, visual }, i) => (
++            <div className={'feature-row reveal' + (i % 2 ? ' flip' : '')} key={id}>
++              <div className="feature-copy">
++                <div className="icon-circle"><Icon /></div>
++                <h3>{titulo}</h3>
++                <p>{resumen}</p>
++                <ul className="feature-list">
++                  {puntos.map((p) => <li key={p}>{p}</li>)}
++                </ul>
++              </div>
++              <div className="card-glass feature-visual" aria-hidden="true">
++                <span className="feature-note" style={{ position: 'relative', zIndex: 1 }}>Ejemplo ilustrativo</span>
++                {visual.map((v) => (
++                  <div className={'fv-row ' + v.tono} key={v.t}>
++                    <span className="fv-tag" /> <b>{v.t}</b> <small>{v.s}</small>
++                  </div>
++                ))}
++              </div>
+             </div>
+           ))}
+-        </div>
+-      </section>
++        </section>
+ 
+-      <section className="landing-honest">
+-        <p>
+-          VIGÍA corre 100% en tu dispositivo: no hay servidores ni cuentas
+-          centralizadas, así que no mostramos "usuarios en todo el mundo" como
+-          otras apps — tus datos (y los de quien uses VIGÍA) se quedan en el
+-          equipo donde la instalas.
+-        </p>
+-      </section>
++        {/* ---------- Más herramientas ---------- */}
++        <section className="landing-block">
++          <div className="section-head reveal">
++            <span className="section-eyebrow">Y además</span>
++            <h2>Cuida tu vehículo, no solo el viaje</h2>
++            <p>VIGÍA incluye lo necesario para tener tu auto al día y estar listo ante una emergencia.</p>
++          </div>
++          <div className="tools-grid">
++            {HERRAMIENTAS.map(({ Icon, t, d }) => (
++              <div className="card-glass tool-card reveal" key={t}>
++                <div className="icon-circle"><Icon /></div>
++                <strong>{t}</strong>
++                <p>{d}</p>
++              </div>
++            ))}
++          </div>
++          <div className="card-glass reveal" style={{ marginTop: 16, display: 'flex', gap: 16, alignItems: 'flex-start', flexWrap: 'wrap' }}>
++            <div className="icon-circle" style={{ color: 'var(--red)' }}><IcUser /></div>
++            <div style={{ flex: '1 1 320px' }}>
++              <strong style={{ fontSize: 16 }}>¿Trabajas en un taller o con una flota?</strong>
++              <p style={{ margin: '4px 0 0', fontSize: 13.5, lineHeight: 1.6, color: 'var(--text-dim)' }}>
++                Con una cuenta de empleado accedes a un panel operativo con inspección con IA, checklist técnico,
++                control de piezas, programación de servicios, monitoreo de conductores, alertas de riesgo y el
++                listado de clientes registrados.
++              </p>
++            </div>
++          </div>
++        </section>
++
++        {/* ---------- Por qué VIGÍA ---------- */}
++        <section id="por-que" className="landing-block">
++          <div className="section-head reveal">
++            <span className="section-eyebrow">Por qué VIGÍA</span>
++            <h2>Una mejor opción que otras apps, o que no usar nada</h2>
++            <p>Estos son los motivos concretos por los que VIGÍA se distingue.</p>
++          </div>
++          <div className="why-grid">
++            {POR_QUE.map(({ Icon, t, d }) => (
++              <div className="card-glass why-card reveal" key={t}>
++                <div className="icon-circle"><Icon /></div>
++                <div><strong>{t}</strong><p>{d}</p></div>
++              </div>
++            ))}
++          </div>
++
++          <div className="card-glass compare-wrap reveal">
++            <table className="compare">
++              <thead>
++                <tr>
++                  <th></th>
++                  <th className="us">VIGÍA</th>
++                  <th>Apps que usan la nube</th>
++                  <th>Conducir sin asistencia</th>
++                </tr>
++              </thead>
++              <tbody>
++                {COMPARA.map((r) => (
++                  <tr key={r.f}>
++                    <td>{r.f}</td>
++                    <td className="us"><span className="yes">✓</span>{r.us}</td>
++                    <td>{r.nube}</td>
++                    <td>{r.nada}</td>
++                  </tr>
++                ))}
++              </tbody>
++            </table>
++          </div>
++          <p className="compare-note">
++            Comparación general, sin mencionar ninguna app en particular: las funciones de otras aplicaciones varían.
++          </p>
++        </section>
++
++        {/* ---------- Cómo funciona ---------- */}
++        <section id="como-funciona" className="landing-block">
++          <div className="section-head reveal">
++            <span className="section-eyebrow">Cómo funciona</span>
++            <h2>Listo para usar en tres pasos</h2>
++          </div>
++          <div className="steps">
++            {PASOS.map((p) => (
++              <div className="card-glass step reveal" key={p.t}>
++                <strong>{p.t}</strong>
++                <p>{p.d}</p>
++              </div>
++            ))}
++          </div>
++        </section>
++
++        {/* ---------- Plataformas ---------- */}
++        <section className="landing-block">
++          <div className="section-head reveal">
++            <span className="section-eyebrow">Dónde usarlo</span>
++            <h2>En el dispositivo que prefieras</h2>
++            <p>Es el mismo código en todas las versiones.</p>
++          </div>
++          <div className="platforms">
++            {PLATAFORMAS.map((p) => (
++              <div className="card-glass platform reveal" key={p.t}>
++                <strong>{p.t}</strong>
++                <p>{p.d}</p>
++              </div>
++            ))}
++          </div>
++        </section>
++
++        {/* ---------- Preguntas frecuentes ---------- */}
++        <section id="preguntas" className="landing-block">
++          <div className="section-head reveal">
++            <span className="section-eyebrow">Preguntas frecuentes</span>
++            <h2>Lo que más nos preguntan</h2>
++          </div>
++          <div className="faq reveal">
++            {FAQ.map((f) => (
++              <details key={f.q}>
++                <summary>{f.q}</summary>
++                <p>{f.a}</p>
++              </details>
++            ))}
++          </div>
++        </section>
++
++        {/* ---------- Llamado final ---------- */}
++        <section className="landing-final reveal">
++          <div className="landing-final-box">
++            <h2>Empieza a manejar con un copiloto</h2>
++            <p>Crea tu cuenta gratis en menos de un minuto. Sin tarjeta, sin suscripciones.</p>
++            <button className="btn-light-red" onClick={() => onEnter('signup')}>
++              Crear cuenta gratis <IcArrowRight style={{ width: 16, height: 16, marginLeft: 6, verticalAlign: '-3px' }} />
++            </button>
++          </div>
++        </section>
++      </div>
+ 
++      {/* ---------- Pie de página con redes sociales ---------- */}
+       <footer className="landing-footer">
+-        <Brand size={22} />
+-        <span className="feature-note">El copiloto es una ayuda: no reemplaza tu atención al volante.</span>
++        <div className="landing-wrap">
++          <div className="footer-grid">
++            <div className="footer-brand">
++              <Brand size={28} showSub />
++              <p>El copiloto de conducción con IA que corre en tu dispositivo. Vigila la vía, te cuida a ti y guarda los momentos importantes.</p>
++              <div className="social">
++                {REDES.map((r) => (
++                  <a
++                    key={r.nombre}
++                    href={r.href}
++                    onClick={r.href === '#' ? (e) => e.preventDefault() : undefined}
++                    aria-label={r.nombre}
++                    title={r.nombre}
++                    target={r.href === '#' ? undefined : '_blank'}
++                    rel="noopener noreferrer"
++                  >
++                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
++                      {r.icono}
++                    </svg>
++                  </a>
++                ))}
++              </div>
++            </div>
++            <div className="footer-col">
++              <h4>Explora</h4>
++              <a href="#funciones" onClick={(e) => irA(e, 'funciones')}>Funciones</a>
++              <a href="#por-que" onClick={(e) => irA(e, 'por-que')}>Por qué VIGÍA</a>
++              <a href="#como-funciona" onClick={(e) => irA(e, 'como-funciona')}>Cómo funciona</a>
++              <a href="#preguntas" onClick={(e) => irA(e, 'preguntas')}>Preguntas frecuentes</a>
++            </div>
++            <div className="footer-col">
++              <h4>Tu cuenta</h4>
++              <a href="#" onClick={(e) => { e.preventDefault(); onEnter('login') }}>Iniciar sesión</a>
++              <a href="#" onClick={(e) => { e.preventDefault(); onEnter('signup') }}>Crear cuenta</a>
++            </div>
++          </div>
++          <div className="footer-bottom">
++            <span>© {new Date().getFullYear()} VIGÍA. Todos los derechos reservados.</span>
++            <span>El copiloto es una ayuda: no reemplaza tu atención al volante.</span>
++          </div>
++        </div>
+       </footer>
+     </div>
+   )
+diff -ru src_backup/components/LoginSplash.jsx proj/src/components/LoginSplash.jsx
+--- src_backup/components/LoginSplash.jsx	2026-09-29 21:38:45.808404324 +0000
++++ proj/src/components/LoginSplash.jsx	2026-09-29 21:48:47.454804711 +0000
+@@ -2,13 +2,24 @@
+ 
+ // Animación de transición al iniciar sesión: una "gota" roja que crece
+ // desde abajo y se derrama cubriendo toda la pantalla (con gotas más
+-// chicas salpicando alrededor), y luego se desvanece revelando el panel
+-// que ya está cargado debajo. Todo con CSS (transform/opacity), nada de
+-// librerías nuevas.
++// chicas salpicando alrededor), y luego se desvanece revelando el panel.
++// Todo con CSS (transform/opacity), nada de librerías nuevas.
++//
++// Orden correcto: primero se ve SOLO la animación. Cuando la gota ya cubrió
++// toda la pantalla (COBERTURA_MS) se avisa con `onCover` para que recién ahí
++// se monte el panel por debajo, y al terminar el desvanecido (`onDone`) se
++// retira la animación.
++const COBERTURA_MS = 650 // la gota termina de crecer en .62s (ver blobRise)
+ const DURACION_MS = 1100
+ 
+-export default function LoginSplash({ onDone }) {
++export default function LoginSplash({ onCover, onDone }) {
+   const dropsRef = useRef(null)
++  // Guardamos los callbacks en refs: si el padre se vuelve a renderizar (p. ej.
++  // al montar el panel) los temporizadores NO se reinician.
++  const coverRef = useRef(onCover)
++  const doneRef = useRef(onDone)
++  coverRef.current = onCover
++  doneRef.current = onDone
+ 
+   useEffect(() => {
+     const field = dropsRef.current
+@@ -28,9 +39,10 @@
+         field.appendChild(d)
+       }
+     }
+-    const t = setTimeout(() => onDone?.(), DURACION_MS)
+-    return () => clearTimeout(t)
+-  }, [onDone])
++    const t1 = setTimeout(() => coverRef.current?.(), COBERTURA_MS)
++    const t2 = setTimeout(() => doneRef.current?.(), DURACION_MS)
++    return () => { clearTimeout(t1); clearTimeout(t2) }
++  }, [])
+ 
+   return (
+     <div className="login-splash" aria-hidden="true">
+diff -ru src_backup/style.css proj/src/style.css
+--- src_backup/style.css	2026-09-29 21:38:45.808587262 +0000
++++ proj/src/style.css	2026-09-29 21:51:48.040980358 +0000
+@@ -336,6 +336,22 @@
+ .demo-code{ font-family:var(--font-head); font-size:28px; font-weight:700; letter-spacing:.35em; text-align:center; color:var(--amber); }
+ .code-input{ text-align:center; font-family:var(--font-head); font-size:22px; letter-spacing:.5em; padding-left:.5em; }
+ 
++/* ---- Acceso: esquinas rectas (solo login/registro/verificación) ----
++   Alcance limitado a .auth-wrap: el resto de la app conserva su diseño.
++   Los círculos (icono de verificación, flecha, brillo) se mantienen. */
++.auth-wrap .auth-card,
++.auth-wrap .auth-error,
++.auth-wrap .check-2fa,
++.auth-wrap .demo-code-box,
++.auth-wrap .btn,
++.auth-wrap .btn-continue,
++.auth-wrap .form-control,
++.auth-wrap .form-select,
++.auth-wrap .seg,
++.auth-wrap .seg button{ border-radius:0 !important; }
++/* La "ola" curva de la banda roja pasa a ser un corte recto */
++.auth-wrap .auth-hero::after{ display:none; }
++
+ /* ---- Tabla de datos ---- */
+ .data-table{ width:100%; border-collapse:collapse; font-size:13.5px; }
+ .data-table th{ text-align:left; font-size:11.5px; text-transform:uppercase; letter-spacing:.08em; color:var(--text-dim); font-weight:600; padding:9px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
+@@ -406,25 +422,179 @@
+   .cara-conduciendo{ opacity:1; } .cara-camara, .like-icon{ opacity:0; }
+ }
+ 
+-/* ---- Portada (antes del login), tipo "landing page" ---- */
+-.landing{ position:relative; z-index:1; max-width:1120px; margin:0 auto; padding:0 24px 60px; }
+-.landing-header{ display:flex; align-items:center; justify-content:space-between; padding:20px 0; }
+-.landing-hero{ display:flex; align-items:center; gap:48px; padding:40px 0 60px; flex-wrap:wrap; }
+-.landing-hero-text{ flex:1 1 420px; min-width:0; }
+-.landing-hero-text h1{ font-family:var(--font-head); font-size:clamp(28px,4vw,42px); line-height:1.15; margin:14px 0 16px; }
+-.landing-hero-text p{ color:var(--text-dim); font-size:15px; line-height:1.6; max-width:480px; margin-bottom:22px; }
+-.landing-cta{ display:flex; gap:12px; flex-wrap:wrap; }
+-.landing-hero-anim{ flex:1 1 360px; min-width:280px; }
+-.landing-features{ padding:20px 0 40px; }
+-.landing-features h2{ font-family:var(--font-head); font-size:24px; margin-bottom:20px; text-align:center; }
+-.landing-features-grid{ display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:16px; }
+-.landing-feature-card{ display:flex; flex-direction:column; align-items:flex-start; gap:10px; }
+-.landing-feature-card strong{ font-size:15px; }
+-.landing-feature-card p{ font-size:13px; color:var(--text-dim); margin:0; line-height:1.5; }
+-.landing-honest{ max-width:640px; margin:0 auto 30px; text-align:center; }
+-.landing-honest p{ font-size:12.5px; color:var(--text-dim); line-height:1.6; }
+-.landing-footer{ display:flex; flex-direction:column; align-items:center; gap:8px; padding-top:20px; border-top:1px solid var(--line); text-align:center; }
+-@media (max-width:640px){ .landing-header{ flex-wrap:wrap; gap:10px; } }
++/* ==========================================================
++   Portada (antes del login) — landing page
++   Usa solo los tokens de :root (colores, --font-head/--font-body)
++   y el look "glass" de .card-glass, así sigue el tema claro/oscuro.
++   ========================================================== */
++.landing{ position:relative; z-index:1; overflow-x:clip; } /* clip (no hidden): recorta los halos sin romper el header sticky */
++.landing-wrap{ max-width:1120px; margin:0 auto; padding:0 24px; }
++.landing section{ scroll-margin-top:84px; }
++
++/* Cabecera fija con navegación */
++.landing-header{ position:sticky; top:0; z-index:20; background:var(--nav-bg); backdrop-filter:blur(12px);
++  border-bottom:1px solid var(--line); }
++.landing-header .landing-wrap{ display:flex; align-items:center; justify-content:space-between; gap:16px; height:68px; }
++.landing-nav{ display:flex; align-items:center; gap:22px; }
++.landing-nav a{ color:var(--text-dim); font-size:13.5px; font-weight:500; text-decoration:none; transition:color .15s; }
++.landing-nav a:hover{ color:var(--text); }
++
++/* Animación de entrada al hacer scroll (solo si el navegador soporta IntersectionObserver) */
++.reveal-on .reveal{ opacity:0; transform:translateY(22px); transition:opacity .6s ease, transform .6s cubic-bezier(.2,.8,.25,1); }
++.reveal-on .reveal.in{ opacity:1; transform:none; }
++
++.section-head{ text-align:center; max-width:680px; margin:0 auto 38px; }
++.section-eyebrow{ display:inline-block; font-family:var(--font-head); font-size:13px; font-weight:700; letter-spacing:.18em;
++  text-transform:uppercase; color:var(--red); margin-bottom:10px; }
++.section-head h2{ font-family:var(--font-head); font-size:clamp(26px,3.6vw,38px); line-height:1.15; margin:0 0 12px; }
++.section-head p{ color:var(--text-dim); font-size:15px; line-height:1.65; margin:0; }
++
++/* Hero: texto centrado arriba y la animación GRANDE como protagonista */
++.landing-hero{ position:relative; padding:56px 0 30px; text-align:center; }
++.landing-hero::before{ content:''; position:absolute; left:50%; top:-40px; width:min(900px,120vw); height:520px; transform:translateX(-50%);
++  background:radial-gradient(closest-side, color-mix(in srgb, var(--red) 22%, transparent), transparent 75%); pointer-events:none; z-index:-1; }
++.landing-hero h1{ font-family:var(--font-head); font-size:clamp(34px,6vw,66px); line-height:1.05; margin:18px auto 18px; max-width:860px; letter-spacing:-.01em; }
++.landing-hero h1 em{ font-style:normal; color:var(--red); }
++.landing-hero-lead{ color:var(--text-dim); font-size:clamp(15px,1.6vw,18px); line-height:1.65; max-width:680px; margin:0 auto 26px; }
++.landing-cta{ display:flex; gap:12px; flex-wrap:wrap; justify-content:center; }
++.landing-cta .btn{ padding:12px 24px; font-size:15px; }
++.landing-trust{ display:flex; flex-wrap:wrap; justify-content:center; gap:8px 22px; margin-top:22px; color:var(--text-dim); font-size:12.5px; }
++.landing-trust span::before{ content:'✓'; color:var(--green); font-weight:700; margin-right:6px; }
++
++.landing-stage{ position:relative; margin:40px auto 0; max-width:940px; }
++.landing-stage::before{ content:''; position:absolute; inset:-6% -4%; background:radial-gradient(closest-side, color-mix(in srgb, var(--red) 30%, transparent), transparent 80%);
++  filter:blur(24px); z-index:-1; }
++.landing-stage .driver-scene{ max-width:none; border-width:4px; box-shadow:0 30px 80px rgba(0,0,0,.5), 0 0 0 1px var(--line); }
++.landing-stage .rec-badge{ font-size:15px; top:16px; left:20px; }
++.landing-stage .rec-time{ font-size:14px; top:16px; right:20px; }
++.landing-stage .rec-corner{ width:28px; height:28px; border-width:3px; }
++.landing-stage .rec-corner.tl{ top:14px; left:14px; } .landing-stage .rec-corner.tr{ top:14px; right:14px; }
++.landing-stage .rec-corner.bl{ bottom:14px; left:14px; } .landing-stage .rec-corner.br{ bottom:14px; right:14px; }
++.landing-stage-caption{ text-align:center; margin-top:14px; font-size:12.5px; color:var(--text-dim); }
++
++/* Franja de cifras (todas verificables en el proyecto) */
++.landing-stats{ padding:44px 0 10px; }
++.landing-stats-grid{ display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:16px; }
++.stat-card{ text-align:center; padding:22px 16px; }
++.stat-card strong{ display:block; font-family:var(--font-head); font-size:38px; line-height:1; color:var(--red); }
++.stat-card span{ display:block; margin-top:8px; font-size:13px; color:var(--text-dim); line-height:1.45; }
++
++/* Funciones en detalle: filas alternadas */
++.landing-block{ padding:70px 0 0; }
++.feature-row{ display:grid; grid-template-columns:1fr 1fr; gap:36px; align-items:center; margin-bottom:56px; }
++.feature-row.flip .feature-copy{ order:2; }
++.feature-copy .icon-circle{ width:52px; height:52px; margin-bottom:14px; color:var(--red); }
++.feature-copy .icon-circle .ic-svg{ width:24px; height:24px; }
++.feature-copy h3{ font-family:var(--font-head); font-size:clamp(24px,3vw,32px); margin:0 0 10px; }
++.feature-copy > p{ color:var(--text-dim); font-size:14.5px; line-height:1.65; margin:0 0 16px; }
++.feature-list{ list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:10px; }
++.feature-list li{ position:relative; padding-left:26px; font-size:14px; line-height:1.5; }
++.feature-list li::before{ content:''; position:absolute; left:2px; top:.5em; width:12px; height:6px; border-left:2px solid var(--red); border-bottom:2px solid var(--red); transform:rotate(-45deg) translateY(-50%); }
++.feature-visual{ position:relative; min-height:240px; padding:26px; display:flex; flex-direction:column; justify-content:center; gap:12px; overflow:hidden; }
++.feature-visual::after{ content:''; position:absolute; right:-70px; top:-70px; width:220px; height:220px; border-radius:50%;
++  background:radial-gradient(circle, color-mix(in srgb, var(--red) 22%, transparent), transparent 70%); pointer-events:none; }
++.fv-row{ display:flex; align-items:center; gap:12px; padding:11px 14px; background:var(--bg-panel-2); border:1px solid var(--line); border-left:3px solid var(--line); font-size:13.5px; position:relative; z-index:1; }
++.fv-row.ok{ border-left-color:var(--green); } .fv-row.warn{ border-left-color:var(--amber); } .fv-row.bad{ border-left-color:var(--red); }
++.fv-row b{ font-family:var(--font-head); font-size:14px; letter-spacing:.03em; }
++.fv-row small{ margin-left:auto; color:var(--text-dim); font-size:11.5px; white-space:nowrap; }
++.fv-tag{ display:inline-block; width:8px; height:8px; border-radius:50%; flex-shrink:0; background:var(--text-dim); }
++.ok .fv-tag{ background:var(--green); } .warn .fv-tag{ background:var(--amber); } .bad .fv-tag{ background:var(--red); }
++
++/* Más herramientas: rejilla de tarjetas */
++.tools-grid{ display:grid; grid-template-columns:repeat(auto-fit,minmax(290px,1fr)); gap:16px; }
++.tool-card{ display:flex; flex-direction:column; gap:10px; transition:transform .2s ease, border-color .2s ease; }
++.tool-card:hover{ transform:translateY(-4px); border-color:color-mix(in srgb, var(--red) 45%, var(--line)); }
++.tool-card strong{ font-size:15.5px; }
++.tool-card p{ margin:0; font-size:13px; line-height:1.55; color:var(--text-dim); }
++.tool-card .icon-circle{ color:var(--red); }
++.tool-card .icon-circle .ic-svg{ width:18px; height:18px; }
++
++/* ¿Por qué VIGÍA? */
++.why-grid{ display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:16px; }
++.why-card{ display:flex; gap:16px; align-items:flex-start; }
++.why-card .icon-circle{ color:var(--red); }
++.why-card .icon-circle .ic-svg{ width:20px; height:20px; }
++.why-card strong{ display:block; font-size:16px; margin-bottom:4px; }
++.why-card p{ margin:0; font-size:13.5px; line-height:1.6; color:var(--text-dim); }
++
++.compare-wrap{ margin-top:34px; overflow-x:auto; padding:0; }
++.compare{ width:100%; border-collapse:collapse; min-width:620px; font-size:13.5px; }
++.compare th, .compare td{ padding:14px 16px; text-align:left; border-bottom:1px solid var(--line); vertical-align:top; }
++.compare thead th{ font-family:var(--font-head); font-size:15px; letter-spacing:.04em; color:var(--text-dim); }
++.compare thead th.us{ color:#fff; background:linear-gradient(155deg, var(--red), var(--red-hover)); }
++.compare td.us{ background:color-mix(in srgb, var(--red) 9%, transparent); font-weight:600; }
++.compare tbody tr:last-child td{ border-bottom:none; }
++.compare td:first-child{ color:var(--text-dim); font-weight:600; width:24%; }
++.compare .yes{ color:var(--green); font-weight:700; margin-right:6px; }
++.compare .no{ color:var(--text-dim); margin-right:6px; }
++.compare-note{ font-size:12px; color:var(--text-dim); margin:12px 4px 0; text-align:center; }
++
++/* Cómo funciona */
++.steps{ display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:16px; counter-reset:paso; }
++.step{ position:relative; padding-top:34px; }
++.step::before{ counter-increment:paso; content:counter(paso); position:absolute; top:-18px; left:20px; width:40px; height:40px; display:flex; align-items:center; justify-content:center;
++  background:var(--red); color:#fff; font-family:var(--font-head); font-size:20px; font-weight:700; box-shadow:0 6px 16px color-mix(in srgb, var(--red) 40%, transparent); }
++.steps{ padding-top:18px; }
++.step strong{ display:block; font-size:16px; margin-bottom:6px; }
++.step p{ margin:0; font-size:13.5px; line-height:1.6; color:var(--text-dim); }
++
++/* Plataformas */
++.platforms{ display:flex; flex-wrap:wrap; justify-content:center; gap:14px; }
++.platform{ flex:1 1 220px; max-width:340px; text-align:center; }
++.platform strong{ display:block; font-family:var(--font-head); font-size:20px; margin-bottom:4px; }
++.platform p{ margin:0; font-size:13px; line-height:1.55; color:var(--text-dim); }
++
++/* Preguntas frecuentes */
++.faq{ max-width:780px; margin:0 auto; display:flex; flex-direction:column; gap:10px; }
++.faq details{ background:var(--card-bg); border:1px solid var(--line); backdrop-filter:blur(8px); }
++.faq summary{ cursor:pointer; list-style:none; padding:16px 20px; font-weight:600; font-size:14.5px; display:flex; justify-content:space-between; gap:14px; align-items:center; }
++.faq summary::-webkit-details-marker{ display:none; }
++.faq summary::after{ content:'+'; font-family:var(--font-head); font-size:24px; line-height:1; color:var(--red); transition:transform .2s ease; flex-shrink:0; }
++.faq details[open] summary::after{ transform:rotate(45deg); }
++.faq details p{ margin:0; padding:0 20px 18px; font-size:13.5px; line-height:1.65; color:var(--text-dim); }
++
++/* Llamado final */
++.landing-final{ margin-top:80px; }
++.landing-final-box{ position:relative; overflow:hidden; text-align:center; padding:54px 24px;
++  background:linear-gradient(155deg, var(--red) 0%, var(--red-hover) 55%, #7a1f1f 100%); color:#fff; box-shadow:var(--shadow); }
++.landing-final-box::after{ content:''; position:absolute; right:-80px; top:-80px; width:300px; height:300px; border-radius:50%;
++  background:radial-gradient(circle, rgba(255,255,255,.18), transparent 70%); }
++.landing-final-box h2{ position:relative; z-index:1; font-family:var(--font-head); font-size:clamp(26px,4vw,40px); margin:0 0 10px; }
++.landing-final-box p{ position:relative; z-index:1; max-width:560px; margin:0 auto 24px; opacity:.92; font-size:15px; line-height:1.6; }
++.landing-final-box .btn-light-red{ position:relative; z-index:1; background:#fff; color:var(--red-hover); font-weight:700; border:none; padding:12px 28px; font-size:15px; cursor:pointer; transition:transform .16s ease, box-shadow .16s ease; }
++.landing-final-box .btn-light-red:hover{ transform:translateY(-2px); box-shadow:0 10px 24px rgba(0,0,0,.28); }
++
++/* Pie de página con redes sociales */
++.landing-footer{ margin-top:70px; border-top:1px solid var(--line); background:var(--sidebar-bg); backdrop-filter:blur(10px); }
++.footer-grid{ display:grid; grid-template-columns:1.5fr 1fr 1fr; gap:32px; padding:44px 0 30px; }
++.footer-brand p{ color:var(--text-dim); font-size:13px; line-height:1.6; margin:12px 0 16px; max-width:340px; }
++.footer-col h4{ font-family:var(--font-head); font-size:14px; letter-spacing:.14em; text-transform:uppercase; margin:0 0 12px; }
++.footer-col a{ display:block; color:var(--text-dim); font-size:13.5px; text-decoration:none; padding:4px 0; transition:color .15s; }
++.footer-col a:hover{ color:var(--text); }
++.social{ display:flex; gap:10px; flex-wrap:wrap; }
++.social a{ width:40px; height:40px; display:flex; align-items:center; justify-content:center; color:var(--text);
++  background:var(--bg-panel-2); border:1px solid var(--line); transition:background .18s ease, color .18s ease, transform .18s ease, border-color .18s ease; }
++.social a:hover{ background:var(--red); border-color:var(--red); color:#fff; transform:translateY(-3px); }
++.social svg{ width:18px; height:18px; }
++.footer-bottom{ display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; padding:18px 0 26px; border-top:1px solid var(--line); font-size:12px; color:var(--text-dim); }
++
++@media (max-width:860px){
++  .landing-nav{ display:none; }
++  .feature-row, .feature-row.flip{ grid-template-columns:1fr; gap:22px; }
++  .feature-row.flip .feature-copy{ order:0; }
++  .footer-grid{ grid-template-columns:1fr 1fr; }
++  .footer-brand{ grid-column:1 / -1; }
++}
++@media (max-width:520px){
++  .landing-header .btn-outline-soft{ display:none; }
++  .landing-hero{ padding-top:36px; }
++  .landing-block{ padding-top:54px; }
++  .footer-grid{ grid-template-columns:1fr; }
++}
++@media (prefers-reduced-motion: reduce){
++  .reveal-on .reveal{ opacity:1; transform:none; transition:none; }
++  .tool-card, .social a{ transition:none; }
++}
+ 
+ /* ---- Agenda de mantenimiento, agrupada por urgencia ---- */
+ .agenda-group{ margin-top:18px; }
