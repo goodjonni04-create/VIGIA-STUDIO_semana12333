@@ -38,7 +38,7 @@ public class Servidor {
         int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "8080"));
         System.out.println("Entrenando modelos y validando (5-fold)...");
         iniciar();
-        HttpServer s = HttpServer.create(SIN_LOGIN ? new InetSocketAddress(InetAddress.getLoopbackAddress(), port) : new InetSocketAddress(port), 0);
+        HttpServer s = HttpServer.create(SIN_LOGIN && System.getenv("PORT") == null ? new InetSocketAddress(InetAddress.getLoopbackAddress(), port) : new InetSocketAddress(port), 0);
         s.createContext("/", Servidor::manejar);
         s.setExecutor(Executors.newFixedThreadPool(8));
         s.start();
