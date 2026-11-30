@@ -372,7 +372,7 @@ export default function RecomendacionesIA() {
             <button className="btn btn-red btn-sm" type="submit">Registrar respuesta</button>
           </form>
           {EN && <div className="mt-3"><b>{EN.n}</b> respuestas · CSAT <b>{Math.round(EN.csat)} %</b> · NPS <b>{Math.round(EN.nps)}</b>
-            <div className="feature-note">{EN.fuente === 'oracle' ? 'Guardadas en Oracle' : 'Guardadas en memoria (sin Oracle)'}</div>
+            <div className="feature-note">{EN.fuente === 'oracle' ? 'Guardadas en Oracle' : 'Modo demostración · datos de ejemplo'}</div>
             <div className="feature-note">Línea base simulada: CSAT {E.comparacion.csatActual.toFixed(0)} % → {E.comparacion.csatPropuesto.toFixed(0)} %</div></div>}
         </div></div>
         <div className="col-lg-6"><div className="card-glass h-100">
